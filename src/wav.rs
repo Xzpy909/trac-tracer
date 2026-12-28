@@ -37,7 +37,10 @@ pub fn read(d: &[u8]) -> Result<Wav, String> {
                             (1, 16) => i16::from_le_bytes([s[0], s[1]]) as f32,
                             (1, 24) => (i32::from_le_bytes([0, s[0], s[1], s[2]]) as f64 / 65536.0) as f32,
                             (1, 32) => (i32::from_le_bytes(s.try_into().unwrap()) as f64 / 65536.0) as f32,
-                            (3, 32) => f32::from_le_bytes(s.try_into().unwrap()) * 32768.0,
+                            (3, 32) => Some(f32::from_le_bytes(s.try_into().unwrap()) * 32768.0)
+                                .filter(|v| v.is_finite())
+                                .unwrap_or(0.0)
+                                .clamp(-1e6, 1e6),
                             _ => return Err(format!("WAV format {tag} with {bits} bits is not supported")),
                         });
                     }

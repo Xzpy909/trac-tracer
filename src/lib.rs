@@ -2,6 +2,7 @@
 
 pub mod decoder;
 pub mod encoder;
+pub mod envelope;
 pub mod mdct;
 pub mod model;
 pub mod range;

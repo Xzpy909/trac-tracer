@@ -22,7 +22,11 @@ impl Default for Encoder {
 
 impl Encoder {
     pub fn new() -> Self {
-        Encoder { lo: 0, hi: u32::MAX, out: Vec::new() }
+        Encoder {
+            lo: 0,
+            hi: u32::MAX,
+            out: Vec::new(),
+        }
     }
     pub fn finish(mut self) -> Vec<u8> {
         // Enough bytes to land inside [lo, hi]; the decoder reads zeros past the end.
@@ -77,7 +81,13 @@ pub struct Decoder<'a> {
 
 impl<'a> Decoder<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        let mut d = Decoder { lo: 0, hi: u32::MAX, x: 0, data, pos: 0 };
+        let mut d = Decoder {
+            lo: 0,
+            hi: u32::MAX,
+            x: 0,
+            data,
+            pos: 0,
+        };
         for _ in 0..4 {
             d.x = d.x << 8 | d.next();
         }

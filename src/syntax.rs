@@ -21,8 +21,8 @@ const PRIORS: &[u8] = include_bytes!("priors.bin");
 
 /// Band edges in Hz.
 const EDGES: [u32; 29] = [
-    0, 100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700, 4400, 5300, 6400, 7700, 9300,
-    11000, 12800, 14700, 16600, 18500, 20300,
+    0, 100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700, 4400, 5300, 6400, 7700, 9300, 11000, 12800,
+    14700, 16600, 18500, 20300,
 ];
 pub const POSITIONS: usize = EDGES.len() - 1;
 
@@ -168,7 +168,12 @@ impl ElementState {
             coded: vec![false; n],
             fill: vec![4; n],
         };
-        ElementState { ch: vec![c; channels], angle: vec![0; n], size: top, rng: 1 }
+        ElementState {
+            ch: vec![c; channels],
+            angle: vec![0; n],
+            size: top,
+            rng: 1,
+        }
     }
     pub fn angle(&self, bands: &Bands, size: usize, b: usize) -> u8 {
         self.angle[bands.map[self.size][size][b]]
@@ -188,7 +193,10 @@ fn resize(v: &[u32], from: usize, to: usize) -> Vec<u32> {
     use std::cmp::Ordering::*;
     match from.cmp(&to) {
         Equal => v.to_vec(),
-        Greater => v.chunks(1 << (from - to)).map(|c| (c.iter().map(|&x| x as u64).sum::<u64>() / c.len() as u64) as u32).collect(),
+        Greater => v
+            .chunks(1 << (from - to))
+            .map(|c| (c.iter().map(|&x| x as u64).sum::<u64>() / c.len() as u64) as u32)
+            .collect(),
         Less => v.iter().flat_map(|&x| std::iter::repeat_n(x, 1 << (to - from))).collect(),
     }
 }
@@ -203,6 +211,7 @@ pub struct Model {
     fill: Set,
     coef: Set,
     escape: Set,
+    pub env: Set,
     t: &'static Tables,
 }
 
@@ -349,8 +358,15 @@ impl Model {
             step: Set::new(&[7 * p, 49, 49, 7 * 7 * 2], DELTA_J, [2, 3], 250, 6),
             level: Set::new(&[7 * p, 49, 49, 7 * 7 * 2], DELTA_J, [2, 3], 250, 6),
             fill: Set::new(&[64, 32 * p, 32 * 6], FILL.len(), [2, 4], 250, 6),
-            coef: Set::new(&[256, 256, 256, 16 * p, 256, 32 * 6, 256, 256, 256, 512].map(|n| n * 2), UNARY, [12, 16], 400, 3),
+            coef: Set::new(
+                &[256, 256, 256, 16 * p, 256, 32 * 6, 256, 256, 256, 512].map(|n| n * 2),
+                UNARY,
+                [12, 16],
+                400,
+                3,
+            ),
             escape: Set::new(&[1, 4], 40, [1, 1], 120, 6),
+            env: crate::envelope::set(),
             t: Tables::get(),
         }
     }
@@ -365,10 +381,19 @@ impl Model {
         }
         m
     }
-    fn sets(&mut self) -> [&mut Set; 8] {
-        [&mut self.split, &mut self.angle, &mut self.coded, &mut self.step, &mut self.level, &mut self.fill, &mut self.coef, &mut self.escape]
+    fn sets(&mut self) -> [&mut Set; 9] {
+        [
+            &mut self.split,
+            &mut self.angle,
+            &mut self.coded,
+            &mut self.step,
+            &mut self.level,
+            &mut self.fill,
+            &mut self.coef,
+            &mut self.escape,
+            &mut self.env,
+        ]
     }
-    pub fn report(&mut self) { let v: Vec<String> = self.sets().iter().zip(["split","angle","coded","step","level","fill","coef","esc"]).map(|(s, n)| format!("{n} {:.0}", s.stat / 8.0)).collect(); eprintln!("{}", v.join(" ")); }
     pub fn save(&mut self) -> Vec<u8> {
         let mut out = vec![];
         for s in self.sets() {
@@ -423,7 +448,10 @@ impl Model {
             cost: f32,
             past: [u64; REACH],
         }
-        let none = Path { cost: f32::MAX, past: [0; REACH] };
+        let none = Path {
+            cost: f32::MAX,
+            past: [0; REACH],
+        };
         let mut paths = [none; 4];
         paths[0].cost = 0.0;
         let mut back: Vec<[(u8, i32); 4]> = vec![];
@@ -557,7 +585,11 @@ impl Model {
                 s.mags.resize(m, 0);
             }
             let (first, rest) = st.ch.split_at_mut(c.max(1));
-            let (s, other): (&mut ChanState, Option<&ChanState>) = if c == 0 { (&mut first[0], rest.first()) } else { (&mut rest[0], Some(&first[0])) };
+            let (s, other): (&mut ChanState, Option<&ChanState>) = if c == 0 {
+                (&mut first[0], rest.first())
+            } else {
+                (&mut rest[0], Some(&first[0]))
+            };
             let other_mags: Vec<u32> = match other {
                 Some(o) if o.size == size => o.mags.clone(),
                 Some(o) => resize(&o.mags, o.size, size),
@@ -577,13 +609,22 @@ impl Model {
                 let was = s.coded[i] as usize;
                 let oth = pair.map_or(0, |o| o.coded[i] as usize);
                 let gap = (s.step[i] - 2 * s.level[i]).clamp(0, 15) as usize;
-                let ctx = [(was * 4 + (below & 1) * 2 + oth) * POSITIONS + pos[i], was * 16 + up * 8 + below * 2 + oth, gap * 8 + was * 4 + (below & 1) * 2 + c];
+                let ctx = [
+                    (was * 4 + (below & 1) * 2 + oth) * POSITIONS + pos[i],
+                    was * 16 + up * 8 + below * 2 + oth,
+                    gap * 8 + was * 4 + (below & 1) * 2 + c,
+                ];
                 d.coded[i] = self.coded.bit(t, io, &ctx, [c, bucket], 0, d.coded[i]);
                 below = (below << 1 | d.coded[i] as usize) & 3;
                 let sel = [long, bucket];
                 if d.coded[i] {
                     let od = pair.filter(|o| o.coded[i]).map_or(3, |o| small(o.step[i] - s.step[i]));
-                    let ctx = [small(d1) * POSITIONS + pos[i], small(d1) * 7 + small(d2), od * 7 + small(d1), (small(d1 + d2) * 7 + od) * 2 + was];
+                    let ctx = [
+                        small(d1) * POSITIONS + pos[i],
+                        small(d1) * 7 + small(d2),
+                        od * 7 + small(d1),
+                        (small(d1 + d2) * 7 + od) * 2 + was,
+                    ];
                     let v = Self::delta(&mut self.step, t, io, &ctx, sel, d.step[i] - s.step[i]);
                     d2 = d1;
                     d1 = v;
@@ -591,7 +632,12 @@ impl Model {
                     d.step[i] = s.step[i];
                 } else {
                     let od = pair.filter(|o| !o.coded[i]).map_or(3, |o| small(o.level[i] - s.level[i]));
-                    let ctx = [small(e1) * POSITIONS + pos[i], small(e1) * 7 + small(e2), od * 7 + small(e1), (small(e1 + e2) * 7 + od) * 2 + was];
+                    let ctx = [
+                        small(e1) * POSITIONS + pos[i],
+                        small(e1) * 7 + small(e2),
+                        od * 7 + small(e1),
+                        (small(e1 + e2) * 7 + od) * 2 + was,
+                    ];
                     let v = Self::delta(&mut self.level, t, io, &ctx, sel, d.level[i] - s.level[i]);
                     e2 = e1;
                     e1 = v;
@@ -605,7 +651,12 @@ impl Model {
             let edges = &bands.edges[size];
             let class = [0, 0, 1, 1, 2, 2][size] * 2 + c;
             let mut fill1 = 4;
-            let around = Around { prev: &s.prev, mean: &s.prev2, other: &other_mags, pair: c == 1 };
+            let around = Around {
+                prev: &s.prev,
+                mean: &s.prev2,
+                other: &other_mags,
+                pair: c == 1,
+            };
             if let (true, Some(r)) = (C::ENCODING, rdo) {
                 self.search(d, &around, edges, pos, class, r.x[c], r);
             }
@@ -671,7 +722,9 @@ impl Model {
                         have += dequant(d.q[k], r.recon).powi(2);
                     }
                     let f = ((want - have).max(0.0) / zeros as f64).sqrt() * r.fill;
-                    d.fill[i] = (0..FILL.len()).min_by(|&a, &b| (FILL[a] - f).abs().total_cmp(&(FILL[b] - f).abs())).unwrap() as u8;
+                    d.fill[i] = (0..FILL.len())
+                        .min_by(|&a, &b| (FILL[a] - f).abs().total_cmp(&(FILL[b] - f).abs()))
+                        .unwrap() as u8;
                 }
                 let full = ((hi - lo - zeros) * 8 / (hi - lo)).min(3);
                 let old = s.fill[i] as usize;
@@ -729,7 +782,11 @@ pub fn reconstruct(b: &Block, st: &mut ElementState, bands: &Bands, h: &Header, 
                 }
                 let f = FILL[d.fill[i] as usize];
                 let share = if energy > 0.0 { share } else { 0.0 };
-                let gain = if share > 0.0 { (1.0 + share * f * f * zeros / energy).sqrt() } else { 1.0 } * s;
+                let gain = if share > 0.0 {
+                    (1.0 + share * f * f * zeros / energy).sqrt()
+                } else {
+                    1.0
+                } * s;
                 let fill = f * (1.0 - share).sqrt() * s;
                 for k in r {
                     let q = d.q[k];

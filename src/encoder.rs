@@ -1,6 +1,10 @@
 //! The encoder: chooses block sizes, stereo rotation and step sizes from a simple hearing model,
 //! and searches for the overall quality that gives the wanted bitrate.
 
+use std::f64::consts::FRAC_1_SQRT_2;
+
+use crate::decoder::Synth;
+use crate::envelope;
 use crate::mdct::Bank;
 use crate::range::Encoder;
 use crate::syntax::*;
@@ -25,7 +29,7 @@ params! {
     /// How strongly the allowed noise follows the signal: 0 = same noise everywhere, 1 = same distance everywhere.
     alpha = 0.72;
     /// Noise offsets in bits (3 dB) at 100, 500, 1500, 4000, 9000 and 16000 Hz.
-    w0 = 1.0; w1 = 0.0; w2 = 0.0; w3 = 0.0; w4 = 0.7; w5 = 2.0;
+    w0 = 0.3; w1 = 0.0; w2 = 0.0; w3 = 0.0; w4 = 1.1; w5 = 2.5;
     /// Less noise allowed on tonal bands.
     tonal = 0.1;
     /// Masking of neighbouring bands, in dB per band upwards and downwards.
@@ -33,20 +37,22 @@ params! {
     /// Weight of quiet moments within a block (pre-echo control), and decay per slot of masking after a loud one.
     quiet = 1.0; decay = 0.6;
     /// Rounding: weight of bits against error, extra weight on dropping a value to zero.
-    lambda = 0.11; zero = 1.3;
+    lambda = 0.13; zero = 1.3;
     recon1 = -0.13; recon2 = -0.02;
     /// Share of missing energy restored by scaling instead of noise.
     share = 0.45;
     /// Level of noise substitution and of noise filling.
-    noise = 0.95; fill = 0.95;
+    noise = 0.9; fill = 0.87;
     /// A band is coded only when a value reaches this many steps.
     keep = 0.62;
     /// Change of step size (in 1.5 dB) that is ignored to save side information.
     sticky = 1.3; hold = 0.6;
+    /// Loudness correction over time: differences ignored, and offset, in steps of 1.5 dB.
+    ignore = 0.65; bias = 0.0;
     /// Bits a new rotation angle must save.
-    turn = 2.5;
+    turn = 4.0;
     /// Bits that splitting a block must save, and noise offset for the comparison.
-    split = 55.0; judge = 1.0;
+    split = 100.0; judge = 1.0;
     /// Largest block size index allowed.
     largest = 5.0;
     /// Fixed overall offset instead of a bitrate, for experiments; 0 = off.
@@ -56,8 +62,8 @@ params! {
 /// Average level of music per band (log2 of power, 16-bit units, at -23 LUFS), so that `alpha`
 /// turns around a typical spectrum instead of tilting everything.
 const TYPICAL: [f64; POSITIONS] = [
-    26.1, 26.2, 25.2, 23.9, 23.3, 22.3, 21.6, 21.0, 20.7, 20.3, 19.9, 19.6, 19.1, 18.7, 18.4, 17.9, 17.4, 16.6, 15.6, 14.9, 14.4, 13.9, 13.1, 12.0, 10.5,
-    9.1, 7.9, 7.0,
+    26.1, 26.2, 25.2, 23.9, 23.3, 22.3, 21.6, 21.0, 20.7, 20.3, 19.9, 19.6, 19.1, 18.7, 18.4, 17.9, 17.4, 16.6, 15.6, 14.9, 14.4, 13.9, 13.1, 12.0,
+    10.5, 9.1, 7.9, 7.0,
 ];
 
 struct ElementPlan {
@@ -108,7 +114,6 @@ impl Analysis<'_> {
             }
         }
         let mut e: Vec<f64> = (0..nb).map(|b| power(&x[edges[b]..edges[b + 1]]) * ratio[map[b]] + 1.0).collect();
-        let own = e.clone();
         let (up, down) = (10f64.powf(-p.up / 10.0), 10f64.powf(-p.down / 10.0));
         let pos = &self.bands.pos[size];
         for b in 1..nb {
@@ -117,7 +122,6 @@ impl Analysis<'_> {
         for b in (0..nb - 1).rev() {
             e[b] = e[b].max(e[b + 1] * down.powi((pos[b + 1] - pos[b]) as i32));
         }
-        let _ = own;
         (0..nb)
             .map(|b| {
                 let s = &x[edges[b]..edges[b + 1]];
@@ -133,17 +137,16 @@ impl Analysis<'_> {
 
 /// Estimated bits for a band when noise `n` (log2) is allowed.
 fn bits(x: &[f64], n: f64) -> f64 {
-    let i = (-n).exp2();
-    0.5 * x.iter().map(|v| 1.0 + v * v * i).fold((1.0, 0.0), |(p, s): (f64, f64), v| if p > 1e200 { (v, s + p.log2()) } else { (p * v, s) }).to_bits()
-}
-
-trait ToBits {
-    fn to_bits(self) -> f64;
-}
-impl ToBits for (f64, f64) {
-    fn to_bits(self) -> f64 {
-        self.0.log2() + self.1
+    let scale = (-n).exp2();
+    let (mut product, mut sum) = (1.0f64, 0.0);
+    for v in x {
+        product *= 1.0 + v * v * scale;
+        if product > 1e200 {
+            sum += product.log2();
+            product = 1.0;
+        }
     }
+    0.5 * (sum + product.log2())
 }
 
 fn plan(x: &[Vec<f32>], frames: usize, groups: &[Vec<usize>], bands: &Bands, p: &Params, g0: f64) -> Vec<Vec<BlockPlan>> {
@@ -152,8 +155,8 @@ fn plan(x: &[Vec<f32>], frames: usize, groups: &[Vec<usize>], bands: &Bands, p: 
     let ws = [p.w0, p.w1, p.w2, p.w3, p.w4, p.w5];
     // band centres on the full scale; the band table is the same for every rate
     const CENTRES: [f64; POSITIONS] = [
-        50.0, 150.0, 250.0, 350.0, 455.0, 570.0, 700.0, 845.0, 1000.0, 1175.0, 1375.0, 1600.0, 1860.0, 2160.0, 2510.0, 2925.0, 3425.0,
-        4050.0, 4850.0, 5850.0, 7050.0, 8500.0, 10150.0, 11900.0, 13750.0, 15650.0, 17550.0, 19400.0,
+        50.0, 150.0, 250.0, 350.0, 455.0, 570.0, 700.0, 845.0, 1000.0, 1175.0, 1375.0, 1600.0, 1860.0, 2160.0, 2510.0, 2925.0, 3425.0, 4050.0,
+        4850.0, 5850.0, 7050.0, 8500.0, 10150.0, 11900.0, 13750.0, 15650.0, 17550.0, 19400.0,
     ];
     let weight = CENTRES
         .iter()
@@ -182,7 +185,13 @@ fn plan(x: &[Vec<f32>], frames: usize, groups: &[Vec<usize>], bands: &Bands, p: 
         raw.push(r);
         slots.push(s);
     }
-    let a = Analysis { p, bands, weight, slots, raw };
+    let a = Analysis {
+        p,
+        bands,
+        weight,
+        slots,
+        raw,
+    };
 
     // Block sizes, frame by frame
     let mut sizes: Vec<Vec<usize>> = vec![];
@@ -208,8 +217,10 @@ fn plan(x: &[Vec<f32>], frames: usize, groups: &[Vec<usize>], bands: &Bands, p: 
                         let r = edges[b]..edges[b + 1];
                         let mut v: f64 = (0..g.len()).map(|c| bits(&c2[c][r.clone()], n2[c][b] + g0 + p.judge)).sum();
                         if g.len() == 2 {
-                            let (mid, side): (Vec<f64>, Vec<f64>) =
-                                r.clone().map(|k| ((c2[0][k] + c2[1][k]) * 0.70710678, (c2[0][k] - c2[1][k]) * 0.70710678)).unzip();
+                            let (mid, side): (Vec<f64>, Vec<f64>) = r
+                                .clone()
+                                .map(|k| ((c2[0][k] + c2[1][k]) * FRAC_1_SQRT_2, (c2[0][k] - c2[1][k]) * FRAC_1_SQRT_2))
+                                .unzip();
                             let n = 1.0 - ((-n2[0][b]).exp2() + (-n2[1][b]).exp2()).log2() + g0 + p.judge;
                             v = v.min(bits(&mid, n) + bits(&side, n));
                         }
@@ -266,6 +277,7 @@ fn plan(x: &[Vec<f32>], frames: usize, groups: &[Vec<usize>], bands: &Bands, p: 
 }
 
 /// Choose rotation, steps and noise levels of one block for overall offset `g`.
+#[allow(clippy::too_many_arguments)]
 fn decide(e: &ElementPlan, size: usize, st: &ElementState, bands: &Bands, p: &Params, g: f64, b: &mut Block, x: &mut Vec<Vec<f64>>) {
     let edges = &bands.edges[size];
     let nb = edges.len() - 1;
@@ -317,7 +329,12 @@ fn decide(e: &ElementPlan, size: usize, st: &ElementState, bands: &Bands, p: &Pa
             let v = &x[c][edges[i]..edges[i + 1]];
             let want = 4.0 * (4.0 + 0.5 * (12f64.log2() + noise[c][i]));
             let old = st.step(bands, c, size, i);
-            let s = if (want - old as f64).abs() < p.sticky { old } else { want.round() as i32 }.clamp(0, MAX_STEP);
+            let s = if (want - old as f64).abs() < p.sticky {
+                old
+            } else {
+                want.round() as i32
+            }
+            .clamp(0, MAX_STEP);
             let u = step_real(s);
             let peak = v.iter().fold(0f64, |a, v| a.max(v.abs()));
             if peak >= p.keep * u {
@@ -333,7 +350,18 @@ fn decide(e: &ElementPlan, size: usize, st: &ElementState, bands: &Bands, p: &Pa
     }
 }
 
-fn encode_segment(frames: &[Vec<BlockPlan>], groups: &[Vec<usize>], bands: &Bands, p: &Params, g: f64, model: &mut Model) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn encode_segment(
+    frames: &[Vec<BlockPlan>],
+    groups: &[Vec<usize>],
+    bands: &Bands,
+    p: &Params,
+    h: &Header,
+    g: f64,
+    model: &mut Model,
+    synth: &mut Synth,
+    at: &mut usize,
+) -> Vec<u8> {
     let mut io = Encoder::new();
     let mut st: Vec<ElementState> = groups.iter().map(|g| ElementState::new(g.len(), bands)).collect();
     let mut prev = SIZES - 1;
@@ -343,7 +371,8 @@ fn encode_segment(frames: &[Vec<BlockPlan>], groups: &[Vec<usize>], bands: &Band
         let mut sizes: Vec<usize> = f.iter().map(|b| b.size).collect();
         model.partition(&mut io, prev, &mut sizes);
         for b in f {
-            for (e, st) in b.el.iter().zip(&mut st) {
+            let mut coef = vec![vec![]; h.channels as usize];
+            for ((e, st), group) in b.el.iter().zip(&mut st).zip(groups) {
                 decide(e, b.size, st, bands, p, g, &mut block, &mut x);
                 let none: &[f64] = &[];
                 let rdo = Rdo {
@@ -354,11 +383,17 @@ fn encode_segment(frames: &[Vec<BlockPlan>], groups: &[Vec<usize>], bands: &Band
                     recon: [p.recon1, p.recon2],
                 };
                 model.block(&mut io, st, bands, &mut block, Some(&rdo));
+                let mut o = vec![vec![]; group.len()];
+                reconstruct(&block, st, bands, h, &mut o);
+                for (&c, o) in group.iter().zip(o) {
+                    coef[c] = o;
+                }
             }
+            synth.push(*at, b.size, coef);
+            *at += MIN_BLOCK << b.size;
             prev = b.size;
         }
     }
-    if std::env::var("TRACE").is_ok() { model.report(); }
     io.finish()
 }
 
@@ -377,12 +412,18 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
     let mut p = p.clone();
     let recon = [q(p.recon1), q(p.recon2)];
     (p.recon1, p.recon2) = (recon[0] / 256.0, recon[1] / 256.0);
-    let h = Header { version: VERSION, channels: w.ch.len() as u8, rate: w.rate, samples: samples as u64, recon: recon.map(|v| v as i8), share: (p.share * 255.0).round().clamp(0.0, 255.0) as u8 };
+    let h = Header {
+        version: VERSION,
+        channels: w.ch.len() as u8,
+        rate: w.rate,
+        samples: samples as u64,
+        recon: recon.map(|v| v as i8),
+        share: (p.share * 255.0).round().clamp(0.0, 255.0) as u8,
+    };
     let bands = Bands::new(w.rate);
     let groups = elements(w.ch.len());
     let frames = h.frames();
     let x: Vec<Vec<f32>> = w.ch.iter().map(|c| [&vec![0.0; LEAD][..], &c[..]].concat()).collect();
-    let t0 = std::time::Instant::now();
     let target = kbps * 1000.0 * samples as f64 / w.rate as f64 / 8.0 - HEADER_LEN as f64;
 
     // A first guess of the overall offset; the block sizes depend on it only a little.
@@ -393,17 +434,48 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
     }
     let mut planned = g;
     let mut plans = plan(&x, frames, &groups, &bands, &p, g);
-    if std::env::var("TRACE").is_ok() { eprintln!("plan {:?}", t0.elapsed()); }
-    let run = |plans: &Vec<Vec<BlockPlan>>, g: f64| -> Vec<Vec<u8>> {
-        plans.chunks(SEGMENT).map(|f| encode_segment(f, &groups, &bands, &p, g, &mut Model::new())).collect()
+    let slots = frames * envelope::PER_FRAME;
+    let run = |plans: &Vec<Vec<BlockPlan>>, g: f64, shared: Option<&mut Model>| -> Vec<Vec<u8>> {
+        let mut synth = Synth::new(w.ch.len());
+        let mut at = 0;
+        let mut out = vec![];
+        let mut models: Vec<Model> = vec![];
+        let segments = plans.chunks(SEGMENT);
+        let mut shared = shared;
+        for f in segments.clone() {
+            let mut m = shared.as_ref().map_or_else(Model::new, |m| (**m).clone());
+            out.push(encode_segment(f, &groups, &bands, &p, &h, g, &mut m, &mut synth, &mut at));
+            if let Some(s) = shared.as_mut() {
+                **s = m.clone();
+            }
+            models.push(m);
+        }
+        // listen to the result and correct loudness over time
+        let heard = synth.finish();
+        let mut gains: Vec<envelope::Gains> = x
+            .iter()
+            .zip(&heard)
+            .map(|(a, b)| envelope::measure(a, b, slots, w.rate, p.ignore, p.bias))
+            .collect();
+        let mut all = vec![];
+        for (i, (core, mut m)) in out.into_iter().zip(models).enumerate() {
+            let mut io = Encoder::new();
+            let first = i * SEGMENT * envelope::PER_FRAME;
+            envelope::code(&mut m.env, &mut io, &mut gains, first..(first + SEGMENT * envelope::PER_FRAME).min(slots));
+            if let Some(s) = shared.as_mut() {
+                s.env = m.env;
+            }
+            all.push(core);
+            all.push(io.finish());
+        }
+        all
     };
     let size = |s: &Vec<Vec<u8>>| s.iter().map(|v| v.len() + 4).sum::<usize>() as f64;
-    let mut best = run(&plans, g);
+    let mut best = run(&plans, g, None);
     for round in 0..if p.fixed != 0.0 { 0 } else { 2 } {
         let (mut lo, mut hi): (Option<(f64, f64)>, Option<(f64, f64)>) = (None, None);
         for _ in 0..12 {
             let n = size(&best);
-            if std::env::var("TRACE").is_ok() { eprintln!("{round} g {g:.3} {n} {target} {:?}", t0.elapsed()); }
             let e = (n / target).log2();
             if e.abs() < if round == 0 { 0.03 } else { 0.003 } {
                 break;
@@ -423,7 +495,7 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
                 }
                 _ => (g + e * 2.5).clamp(-30.0, 40.0),
             };
-            best = run(&plans, g);
+            best = run(&plans, g, None);
         }
         if round == 0 {
             if (g - planned).abs() < 0.7 {
@@ -431,13 +503,11 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
             }
             planned = g;
             plans = plan(&x, frames, &groups, &bands, &p, g);
-            best = run(&plans, g);
+            best = run(&plans, g, None);
         }
     }
     if let Some(m) = train {
-        for f in plans.chunks(SEGMENT) {
-            encode_segment(f, &groups, &bands, &p, g, m);
-        }
+        run(&plans, g, Some(m));
     }
     let mut out = h.write();
     for s in best {

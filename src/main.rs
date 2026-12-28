@@ -12,7 +12,13 @@ fn run() -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--bitrate" => kbps = it.next().and_then(|v| v.parse().ok()).filter(|v| *v > 0.0).ok_or("--bitrate needs a number")?,
+            "--bitrate" => {
+                kbps = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| *v > 0.0)
+                    .ok_or("--bitrate needs a number")?
+            }
             "--float" => float = true,
             "--set" => {
                 let (n, v) = it.next().and_then(|v| v.split_once('=')).ok_or("--set needs NAME=VALUE")?;

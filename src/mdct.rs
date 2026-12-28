@@ -35,7 +35,13 @@ impl Dct4 {
             .collect();
         let bits = h.trailing_zeros();
         let rev = (0..h as u32).map(|i| i.reverse_bits() >> (32 - bits)).collect();
-        Dct4 { m, twist, roots, rev, buf: vec![(0.0, 0.0); h] }
+        Dct4 {
+            m,
+            twist,
+            roots,
+            rev,
+            buf: vec![(0.0, 0.0); h],
+        }
     }
 
     pub fn run(&mut self, v: &mut [f64]) {
@@ -111,7 +117,10 @@ impl Bank {
         let (a, b) = (m / 2 - left / 2, 3 * m / 2 - right / 2);
         t[..a].fill(0.0);
         t[b + right..].fill(0.0);
-        let (sl, sr) = (&self.slopes[(left / self.min).trailing_zeros() as usize], &self.slopes[(right / self.min).trailing_zeros() as usize]);
+        let (sl, sr) = (
+            &self.slopes[(left / self.min).trailing_zeros() as usize],
+            &self.slopes[(right / self.min).trailing_zeros() as usize],
+        );
         for i in 0..left {
             t[a + i] *= sl[i];
         }
@@ -140,7 +149,10 @@ impl Bank {
             t[3 * h + n] = -coef[n];
         }
         let (a, b) = (h - left / 2, 3 * h - right / 2);
-        let (sl, sr) = (&self.slopes[(left / self.min).trailing_zeros() as usize], &self.slopes[(right / self.min).trailing_zeros() as usize]);
+        let (sl, sr) = (
+            &self.slopes[(left / self.min).trailing_zeros() as usize],
+            &self.slopes[(right / self.min).trailing_zeros() as usize],
+        );
         for i in 0..left {
             acc[a + i] += t[a + i] * sl[i];
         }

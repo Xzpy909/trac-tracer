@@ -43,7 +43,12 @@ impl Tables {
         }
         let recip = (0..1024).map(|n| (65536.0 / (n as f64 + 1.6)) as u32).collect();
         let cost = (0..4097).map(|p| -((p as f32).max(0.5) / 4096.0).log2()).collect();
-        Tables { squash, stretch, recip, cost }
+        Tables {
+            squash,
+            stretch,
+            recip,
+            cost,
+        }
     }
     pub fn get() -> &'static Tables {
         static T: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
@@ -57,7 +62,6 @@ impl Tables {
     }
 }
 
-const STAT: bool = true;
 pub const MAX_IN: usize = 14;
 
 /// One family of binary decisions. A decision is numbered `j` within its symbol; every context
@@ -74,7 +78,6 @@ pub struct Set {
     sel: [usize; 2],
     /// Two weight sets are chosen per decision and their outputs averaged.
     weights: [Vec<i32>; 2],
-    pub stat: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -103,14 +106,29 @@ impl Set {
             }
             v
         };
-        Set { inputs, steps, limit, rate, offs, slots: vec![1 << 31; n], sel, weights: [w(sel[0]), w(sel[1])], stat: 0.0 }
+        Set {
+            inputs,
+            steps,
+            limit,
+            rate,
+            offs,
+            slots: vec![1 << 31; n],
+            sel,
+            weights: [w(sel[0]), w(sel[1])],
+        }
     }
 
     #[inline]
     pub fn predict(&self, t: &Tables, ctx: &[usize], sel: [usize; 2], j: usize) -> Pred {
         let n = self.inputs;
         debug_assert!(j < self.steps && ctx.len() == n && sel[0] < self.sel[0] && sel[1] < self.sel[1]);
-        let mut o = Pred { p1: 0, st: [0; MAX_IN], each: [0; 2], slot: [0; MAX_IN], w: [0; 2] };
+        let mut o = Pred {
+            p1: 0,
+            st: [0; MAX_IN],
+            each: [0; 2],
+            slot: [0; MAX_IN],
+            w: [0; 2],
+        };
         for i in 0..n {
             let s = self.offs[i] + ctx[i] * self.steps + j;
             o.slot[i] = s as u32;
@@ -155,7 +173,6 @@ impl Set {
     pub fn bit<C: BitIo>(&mut self, t: &Tables, io: &mut C, ctx: &[usize], sel: [usize; 2], j: usize, bit: bool) -> bool {
         let p = self.predict(t, ctx, sel, j);
         let bit = io.code(bit, p.p1);
-        if STAT { self.stat += t.bits(bit, p.p1) as f64; }
         self.update(t, &p, bit);
         bit
     }
