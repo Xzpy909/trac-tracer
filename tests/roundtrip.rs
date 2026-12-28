@@ -11,7 +11,10 @@ fn piece(channels: usize, seconds: f64, rate: u32) -> Wav {
                     let t = i as f64 / rate as f64;
                     seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
                     let hiss = (seed >> 16) as f64 / 65536.0 - 0.5;
-                    let chord: f64 = [220.0, 277.2, 329.6, 1318.5].iter().map(|f| (t * f * (1.0 + 0.001 * c as f64) * 6.2831853).sin()).sum();
+                    let chord: f64 = [220.0, 277.2, 329.6, 1318.5]
+                        .iter()
+                        .map(|f| (t * f * (1.0 + 0.001 * c as f64) * 6.2831853).sin())
+                        .sum();
                     let since = t % 0.5;
                     (chord * 1500.0 * (0.6 + 0.4 * (t * 3.0).sin()) + hiss * (200.0 + 12000.0 * (-since * 60.0).exp())) as f32
                 })
@@ -29,7 +32,14 @@ fn snr(a: &[f32], b: &[f32]) -> f64 {
 
 #[test]
 fn keeps_length_channels_and_sound() {
-    for (channels, rate, kbps) in [(1, 48000, 64.0), (2, 48000, 96.0), (2, 44100, 96.0), (3, 32000, 96.0), (6, 48000, 256.0), (8, 48000, 320.0)] {
+    for (channels, rate, kbps) in [
+        (1, 48000, 64.0),
+        (2, 48000, 96.0),
+        (2, 44100, 96.0),
+        (3, 32000, 96.0),
+        (6, 48000, 256.0),
+        (8, 48000, 320.0),
+    ] {
         let w = piece(channels, 2.0, rate);
         let d = encode(&w, kbps, &Params::default()).unwrap();
         let got = d.len() as f64 * 8.0 / 2.0 / 1000.0;
@@ -46,16 +56,27 @@ fn keeps_length_channels_and_sound() {
 #[test]
 fn short_silent_and_loud_input() {
     for n in [0usize, 1, 100, 4095, 4097] {
-        let w = Wav { rate: 48000, ch: vec![vec![1000.0; n]; 2] };
+        let w = Wav {
+            rate: 48000,
+            ch: vec![vec![1000.0; n]; 2],
+        };
         let o = decode(&encode(&w, 64.0, &Params::default()).unwrap()).unwrap();
         assert_eq!(o.ch[1].len(), n);
     }
-    let silent = Wav { rate: 48000, ch: vec![vec![0.0; 48000]; 2] };
+    let silent = Wav {
+        rate: 48000,
+        ch: vec![vec![0.0; 48000]; 2],
+    };
     let d = encode(&silent, 64.0, &Params::default()).unwrap();
     assert!(d.len() < 500, "silence takes {} bytes", d.len());
     assert!(decode(&d).unwrap().ch.iter().flatten().all(|v| v.abs() < 1.0));
-    let loud = Wav { rate: 48000, ch: vec![(0..48000).map(|i| if i / 50 % 2 == 0 { 32767.0 } else { -32768.0 }).collect(); 2] };
-    assert!(decode(&encode(&loud, 128.0, &Params::default()).unwrap()).unwrap().ch[0].iter().all(|v| v.is_finite()));
+    let loud = Wav {
+        rate: 48000,
+        ch: vec![(0..48000).map(|i| if i / 50 % 2 == 0 { 32767.0 } else { -32768.0 }).collect(); 2],
+    };
+    assert!(decode(&encode(&loud, 128.0, &Params::default()).unwrap()).unwrap().ch[0]
+        .iter()
+        .all(|v| v.is_finite()));
 }
 
 #[test]
@@ -90,4 +111,21 @@ fn damaged_files_do_not_crash() {
     let mut newer = d.clone();
     newer[4] = 99;
     assert!(decode(&newer).is_err());
+}
+
+/// A stored file must keep decoding to the same sound. Run with MAKE_DATA=1 to write it again,
+/// which is allowed only while the format is version 0.
+#[test]
+fn stored_file_still_plays() {
+    let (file, sound) = ("tests/data/v0.trac", "tests/data/v0.wav");
+    if std::env::var("MAKE_DATA").is_ok() {
+        let d = encode(&piece(2, 1.0, 48000), 64.0, &Params::default()).unwrap();
+        std::fs::write(sound, trac::wav::write(&decode(&d).unwrap(), false)).unwrap();
+        std::fs::write(file, d).unwrap();
+    }
+    let got = decode(&std::fs::read(file).unwrap()).unwrap();
+    let want = trac::wav::read(&std::fs::read(sound).unwrap()).unwrap();
+    for (a, b) in got.ch.iter().flatten().zip(want.ch.iter().flatten()) {
+        assert!((a.clamp(-32768.0, 32767.0) - b).abs() < 1.0);
+    }
 }
