@@ -83,6 +83,29 @@ pub fn apply(x: &mut [f32], gains: &Gains, rate: u32) {
     }
 }
 
+/// Marks the slots that may have gains. Where blocks are short the sound is already precise in time,
+/// and a gain, which is blurred over 10 ms, would only spread an attack.
+#[derive(Default)]
+pub struct Calm(Vec<bool>);
+
+impl Calm {
+    /// Tell it about every block in turn.
+    pub fn block(&mut self, start: usize, len: usize) {
+        self.0.resize((start + len).div_ceil(FRAME) * PER_FRAME + 1, true);
+        if len < SHORTEST {
+            let from = start.saturating_sub(M / 2) / SLOT;
+            let to = (start + len + M / 2 - 1) / SLOT;
+            self.0[from..=to].fill(false);
+        }
+    }
+    pub fn at(&self, slot: usize) -> bool {
+        self.0.get(slot).copied().unwrap_or(true)
+    }
+}
+
+/// Blocks shorter than this take no gains.
+const SHORTEST: usize = 512;
+
 const J: usize = LIMIT as usize + 3;
 
 pub fn set() -> Set {
@@ -90,10 +113,14 @@ pub fn set() -> Set {
 }
 
 /// Code the gains of all channels for a run of slots.
-pub fn code<C: BitIo>(set: &mut Set, io: &mut C, gains: &mut [Gains], slots: std::ops::Range<usize>) {
+pub fn code<C: BitIo>(set: &mut Set, io: &mut C, gains: &mut [Gains], calm: &Calm, slots: std::ops::Range<usize>) {
     let t = Tables::get();
     let near = |v: i8| (v.clamp(-3, 3) + 3) as usize;
     for s in slots.clone() {
+        if !calm.at(s) {
+            gains.iter_mut().for_each(|g| g[s] = [0; REGIONS]);
+            continue;
+        }
         for c in 0..gains.len() {
             for r in 0..REGIONS {
                 let old = if s > slots.start { gains[c][s - 1][r] } else { 0 };

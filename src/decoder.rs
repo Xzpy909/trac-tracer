@@ -84,6 +84,7 @@ pub fn decode(data: &[u8]) -> Result<Wav, String> {
     }
     let mut synth = Synth::new(h.channels as usize);
     let mut gains: Vec<envelope::Gains> = vec![vec![]; h.channels as usize];
+    let mut calm = envelope::Calm::default();
     let mut done = 0;
     while done < frames {
         let n = SEGMENT.min(frames - done);
@@ -116,6 +117,7 @@ pub fn decode(data: &[u8]) -> Result<Wav, String> {
                         coef[c] = o;
                     }
                 }
+                calm.block(start, MIN_BLOCK << size);
                 synth.push(start, size, coef);
                 start += MIN_BLOCK << size;
                 prev = size;
@@ -125,7 +127,7 @@ pub fn decode(data: &[u8]) -> Result<Wav, String> {
         for g in &mut gains {
             g.resize(slots.end, [0; envelope::REGIONS]);
         }
-        envelope::code(&mut model.env, &mut io2, &mut gains, slots);
+        envelope::code(&mut model.env, &mut io2, &mut gains, &calm, slots);
         done += n;
     }
     let mut ch = synth.finish();

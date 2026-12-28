@@ -24,7 +24,7 @@ Channels are coded in pairs or alone. Stereo is one pair. 5.1 (FL FR C LFE BL BR
 
 ## Sound
 
-1. A frame is one block of 4096 samples or is split in halves, again and again, down to 128. All channels share the split.
+1. A frame is one block of 4096 samples or is split in halves, again and again, down to 64. All channels share the split.
 2. Each block is an MDCT. Neighbouring blocks overlap over the length of the shorter one, centred on their border.
 3. The spectrum up to 20.3 kHz is cut into up to 28 bands. Each band of a pair is rotated by one of 16 angles: 0 is left/right, 4 is mid/side.
 4. A band is either coded with a step size (1.5 dB apart), or only has a noise level (3 dB apart).
@@ -33,7 +33,7 @@ Channels are coded in pairs or alone. Stereo is one pair. 5.1 (FL FR C LFE BL BR
 
 ## Loudness gains
 
-After decoding, the sound from 1.1 to 20.3 kHz is corrected in slots of 512 samples and 15 regions, with gains 1.5 dB apart (at most 18 dB). They are applied in an MDCT of 256. This undoes the smearing of long blocks and errors in loudness.
+After decoding, the sound from 1.1 to 20.3 kHz is corrected in slots of 512 samples and 15 regions, with gains 1.5 dB apart (at most 18 dB). They are applied in an MDCT of 256. This undoes the smearing of long blocks and errors in loudness. Slots that a block shorter than 512 samples reaches into (give or take 128 samples) have no gains and none are stored: such blocks mark an attack, and a gain would blur it.
 
 ## Packing
 

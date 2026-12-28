@@ -1,4 +1,4 @@
-"""Compare .trac with Opus. Usage: compare.py WORKDIR tune|unseen [--rates 48,64,96] [--saving 0.1] [--set NAME=VALUE]...
+"""Compare .trac with Opus. Usage: compare.py WORKDIR tune|unseen|fresh [--rates 48,64,96] [--saving 0.1] [--set NAME=VALUE]...
 
 Opus is encoded at the asked bitrate; its real bitrate is measured from the packets. Every clip is
 then encoded as .trac with `saving` less than that clip's real Opus bitrate, whole file counted.
@@ -81,7 +81,7 @@ def job(a):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("work")
-    p.add_argument("group", choices=["tune", "unseen"])
+    p.add_argument("group", choices=["tune", "unseen", "fresh"])
     p.add_argument("--rates", default="48,64,96")
     p.add_argument("--saving", type=float, default=0.1)
     p.add_argument("--set", action="append", default=[])
