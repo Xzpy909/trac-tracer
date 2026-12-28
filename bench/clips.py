@@ -1,7 +1,9 @@
 """Fetch and prepare the test clips. Usage: clips.py WORKDIR
 
 The split between tuning and unseen clips is fixed here and must not change: nothing about the
-encoder or the format may be chosen by looking at results on the unseen clips.
+encoder or the format may be chosen by looking at results on the unseen clips. There are two unseen
+sets: "unseen" was used for the first listening test, whose remarks led to changes, so "fresh" holds
+other songs for judging what came after.
 
 Clips are named by number only. MUSDB18-HQ is for non-commercial use, ODAQ has mixed Creative
 Commons licences; no audio from either may be added to the repository.
@@ -15,6 +17,7 @@ ODAQ = "https://zenodo.org/records/10405774/files/ODAQ.zip?download=1"
 ODAQ_TUNE = [3, 5, 6, 8, 10, 11, 21]
 ODAQ_UNSEEN = [0, 1, 2, 4, 7, 9, 22]
 SONGS_TUNE, SONGS_UNSEEN = 28, 22  # evenly spread over MUSDB's train and test songs
+SONGS_FRESH = 16  # from the test songs that "unseen" leaves out
 
 
 def fetch(url, a, b):
@@ -86,6 +89,8 @@ def main():
     for group, folder, count in (("tune", "train/", SONGS_TUNE), ("unseen", "test/", SONGS_UNSEEN)):
         songs = sorted(n for n in z if n.startswith(folder) and n.endswith("mixture.wav"))
         jobs += [(f"{group}_m{i:02d}", MUSDB, z[songs[i * len(songs) // count]], 60) for i in range(count)]
+    left = [n for i, n in enumerate(songs) if i not in {i * len(songs) // SONGS_UNSEEN for i in range(SONGS_UNSEEN)}]
+    jobs += [(f"fresh_m{i:02d}", MUSDB, z[left[i * len(left) // SONGS_FRESH]], 60) for i in range(SONGS_FRESH)]
 
     def one(job):
         name, url, entry, start = job

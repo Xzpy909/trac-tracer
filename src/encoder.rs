@@ -43,18 +43,22 @@ params! {
     share = 0.45;
     /// Level of noise substitution and of noise filling.
     noise = 0.9; fill = 0.87;
+    /// The same for noise substitution in the second channel of a pair, which mostly holds the width.
+    wide = 0.7;
     /// A band is coded only when a value reaches this many steps.
     keep = 0.62;
     /// Change of step size (in 1.5 dB) that is ignored to save side information.
     sticky = 1.3; hold = 0.6;
     /// Loudness correction over time: differences ignored, and offset, in steps of 1.5 dB.
     ignore = 0.65; bias = 0.0;
+    /// Part of the second channel that follows the first and is left out of its noise level.
+    apart = 1.0;
     /// Bits a new rotation angle must save.
     turn = 4.0;
     /// Bits that splitting a block must save, and noise offset for the comparison.
     split = 100.0; judge = 1.0;
     /// Largest block size index allowed.
-    largest = 5.0;
+    largest = 6.0;
     /// Fixed overall offset instead of a bitrate, for experiments; 0 = off.
     fixed = 0.0;
 }
@@ -341,7 +345,14 @@ fn decide(e: &ElementPlan, size: usize, st: &ElementState, bands: &Bands, p: &Pa
                 d.coded[i] = true;
                 d.step[i] = s;
             } else {
-                let rms = power(v).sqrt() * p.noise;
+                let mut e = power(v);
+                if c == 1 {
+                    // noise cannot follow the first channel; at full level it would only widen the sound
+                    let first = &x[0][edges[i]..edges[i + 1]];
+                    let cross = first.iter().zip(v).map(|(a, b)| a * b).sum::<f64>() / v.len() as f64;
+                    e -= p.apart * cross * cross / (power(first) + 1e-9);
+                }
+                let rms = e.max(0.0).sqrt() * if c == 1 { p.wide } else { p.noise };
                 let want = if rms > 0.07 { 2.0 * (rms.log2() + 4.0) } else { 0.0 };
                 let old = st.level(bands, c, size, i);
                 d.level[i] = if (want - old as f64).abs() < p.hold { old } else { want.round() as i32 }.clamp(0, MAX_STEP / 2);
@@ -452,6 +463,12 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
         }
         // listen to the result and correct loudness over time
         let heard = synth.finish();
+        let mut calm = envelope::Calm::default();
+        let mut start = 0;
+        for b in plans.iter().flatten() {
+            calm.block(start, MIN_BLOCK << b.size);
+            start += MIN_BLOCK << b.size;
+        }
         let mut gains: Vec<envelope::Gains> = x
             .iter()
             .zip(&heard)
@@ -461,7 +478,7 @@ pub fn encode_with(w: &Wav, kbps: f64, p: &Params, train: Option<&mut Model>) ->
         for (i, (core, mut m)) in out.into_iter().zip(models).enumerate() {
             let mut io = Encoder::new();
             let first = i * SEGMENT * envelope::PER_FRAME;
-            envelope::code(&mut m.env, &mut io, &mut gains, first..(first + SEGMENT * envelope::PER_FRAME).min(slots));
+            envelope::code(&mut m.env, &mut io, &mut gains, &calm, first..(first + SEGMENT * envelope::PER_FRAME).min(slots));
             if let Some(s) = shared.as_mut() {
                 s.env = m.env;
             }

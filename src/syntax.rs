@@ -6,9 +6,9 @@ use crate::range::BitIo;
 
 pub const VERSION: u8 = 0;
 pub const FRAME: usize = 4096;
-pub const MIN_BLOCK: usize = 128;
+pub const MIN_BLOCK: usize = 64;
 /// Block sizes are `MIN_BLOCK << i` for `i` in `0..SIZES`.
-pub const SIZES: usize = 6;
+pub const SIZES: usize = 7;
 /// Silence put before the first sample, so that the first overlap falls outside the sound.
 pub const LEAD: usize = FRAME / 2;
 /// Frames per independently decodable segment (about 30 s at 48 kHz).
@@ -357,7 +357,7 @@ impl Model {
             coded: Set::new(&[8 * p, 32, 16 * 8], 1, [2, 3], 250, 6),
             step: Set::new(&[7 * p, 49, 49, 7 * 7 * 2], DELTA_J, [2, 3], 250, 6),
             level: Set::new(&[7 * p, 49, 49, 7 * 7 * 2], DELTA_J, [2, 3], 250, 6),
-            fill: Set::new(&[64, 32 * p, 32 * 6], FILL.len(), [2, 4], 250, 6),
+            fill: Set::new(&[64, 32 * p, 32 * SIZES], FILL.len(), [2, 4], 250, 6),
             coef: Set::new(
                 &[256, 256, 256, 16 * p, 256, 32 * 6, 256, 256, 256, 512].map(|n| n * 2),
                 UNARY,
@@ -539,7 +539,7 @@ impl Model {
                 c.reset(nb, m);
             }
         }
-        let long = (size >= 3) as usize;
+        let long = (size >= 4) as usize;
         if channels == 2 {
             let mut last_same = ANGLES;
             for i in 0..nb {
@@ -649,7 +649,7 @@ impl Model {
 
             // Coefficients
             let edges = &bands.edges[size];
-            let class = [0, 0, 1, 1, 2, 2][size] * 2 + c;
+            let class = [0, 0, 0, 1, 1, 2, 2][size] * 2 + c;
             let mut fill1 = 4;
             let around = Around {
                 prev: &s.prev,
@@ -728,7 +728,7 @@ impl Model {
                 }
                 let full = ((hi - lo - zeros) * 8 / (hi - lo)).min(3);
                 let old = s.fill[i] as usize;
-                let ctx = [old * 8 + fill1, (old * 4 + full) * POSITIONS + pos[i], (fill1 * 4 + full) * 6 + size];
+                let ctx = [old * 8 + fill1, (old * 4 + full) * POSITIONS + pos[i], (fill1 * 4 + full) * SIZES + size];
                 let top = FILL.len() - 1;
                 let mut v = 0;
                 while v < top && self.fill.bit(t, io, &ctx, [long, full], v, d.fill[i] as usize > v) {
