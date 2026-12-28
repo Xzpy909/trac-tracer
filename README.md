@@ -12,6 +12,7 @@ target/release/trac decode out.trac out.wav
 
 - [FORMAT.md](FORMAT.md) describes the file.
 - [RESULTS.md](RESULTS.md) compares it with Opus.
+- [NOTICE](NOTICE) has the copyright line and credits outside sources.
 
 ## Tests
 

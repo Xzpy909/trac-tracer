@@ -1,0 +1,43 @@
+trac
+Copyright 2026 xzpy
+
+An audio format with its encoder and decoder, developed at
+https://github.com/Xzpy909/trac-tracer
+
+
+Outside sources
+===============
+
+The encoder and decoder use no outside libraries. The rights in the works
+below stay with their owners.
+
+In the program
+--------------
+
+src/priors.bin (starting probabilities) was learned from the "tune" clips
+listed in bench/clips.py. They were also used to tune the encoder. The clips
+come from two datasets, and no audio from either is in this repository:
+
+- MUSDB18-HQ, https://doi.org/10.5281/zenodo.3338373
+  For educational purposes only, no commercial use without permission of the
+  copyright holders.
+- ODAQ: Open Dataset of Audio Quality, https://doi.org/10.5281/zenodo.10405774
+  Creative Commons licences that differ per clip, listed in the dataset.
+
+The window slope in src/mdct.rs is halfway between a sine and the window shape
+of the Vorbis format, https://xiph.org/vorbis/
+
+In the comparison scripts
+-------------------------
+
+bench/compare.py contains the published formula of the 2f-model, which
+estimates audio quality from two PEAQ values.
+
+bench/ downloads these, and they are not part of this repository:
+
+- Opus (libopus and opus-tools), https://opus-codec.org/
+- GstPEAQ, https://github.com/HSU-ANT/gstpeaq
+- Zimtohrli, https://github.com/google/zimtohrli
+- ViSQOL, https://github.com/google/visqol, in the Python version from
+  https://github.com/talker93/visqol-python
+- more clips from MUSDB18-HQ and ODAQ, for testing
